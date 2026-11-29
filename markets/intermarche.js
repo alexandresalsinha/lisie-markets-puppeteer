@@ -7,13 +7,15 @@ var fetch = require('node-fetch');
 // var server = require('http').Server(app);
 const StealthPlugin = require('puppeteer-extra-plugin-stealth');
 const { loadCookiesFromFile, saveCookiesToFile, saveToFile, deleteFile } = require('../utils');
-const fs = require('node:fs');
+const fs = require('fs');
+const path = require('path');
 
 var ioG;
 var SocketUsersG;
 var userIdG;
 
 
+const PROFILE_DIR = path.join(__dirname, 'chrome-profile');
 const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 puppeteer.use(StealthPlugin());
 
@@ -534,7 +536,8 @@ async function getProductMetadata(url) {
 
     const browser = await puppeteer.launch({
         // headless: 'new',
-        headless: true,
+        headless: false,
+        userDataDir: PROFILE_DIR,
         devtools: false, // disable dev tools
         ignoreHTTPSErrors: true, // ignore https error
         args,
@@ -683,7 +686,8 @@ async function getSearchResults(search) {
 
     const browser = await puppeteer.launch({
         // headless: 'new',
-        headless: true,
+        headless: false,
+        userDataDir: PROFILE_DIR,
         devtools: false, // disable dev tools
         ignoreHTTPSErrors: true, // ignore https error
         args,

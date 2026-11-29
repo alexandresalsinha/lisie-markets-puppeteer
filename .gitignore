@@ -1,6 +1,7 @@
 # Sass
 #*.scss
 
+markets/chrome-profile/
 # Logs
 logs
 *.log
