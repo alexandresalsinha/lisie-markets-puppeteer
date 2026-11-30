@@ -121,9 +121,12 @@ async function login(username, password, browser, page) {
         
         
         const captchaAppeared = await findCaptchaFrame(frame);
-
+        await page.waitForTimeout(2000)
+        
         if (captchaAppeared) {
             const captchaResolved = await findCaptchaResolvedFrame(frame);
+        await page.waitForTimeout(2000)
+
             if (captchaResolved) {
                 console.log('Captcha was resolved within the timeout.');
                 const frameAfterCaptcha = getLoginFrame(page) || frame;
@@ -131,6 +134,7 @@ async function login(username, password, browser, page) {
             }
         }
         
+        await page.waitForTimeout(2000)
         
         await frame.type('#password_input', password)
          await page.waitForTimeout(2000)

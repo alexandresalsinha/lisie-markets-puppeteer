@@ -536,7 +536,7 @@ async function getProductMetadata(url) {
 
     const browser = await puppeteer.launch({
         // headless: 'new',
-        headless: false,
+        headless: true,
         userDataDir: PROFILE_DIR,
         devtools: false, // disable dev tools
         ignoreHTTPSErrors: true, // ignore https error
@@ -686,7 +686,7 @@ async function getSearchResults(search) {
 
     const browser = await puppeteer.launch({
         // headless: 'new',
-        headless: false,
+        headless: true,
         userDataDir: PROFILE_DIR,
         devtools: false, // disable dev tools
         ignoreHTTPSErrors: true, // ignore https error

@@ -1507,7 +1507,7 @@ app.post("/AddUserProductsToOnlineCartsV2", async (req, res) => {
 
 async function AddUserProductsToOnlineCartsV2mine() {
     //first request prices updates
-    var _storeIds = '1,2';
+    var _storeIds = '2,1';
     var _userId = '9ff8224f-17cf-49fb-b555-05779a13eb40';
     
 
