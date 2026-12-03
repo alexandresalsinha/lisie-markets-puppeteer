@@ -19,27 +19,54 @@ const PROFILE_DIR = path.join(__dirname, 'chrome-profile');
 const delay = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 puppeteer.use(StealthPlugin());
 
+async function safeClose(page, browser) {
+    try {
+        if (page && !page.isClosed()) {
+            await page.close();
+        }
+    } catch (error) {
+        console.log('### Erro a fechar a página ###', error.message);
+    }
+    try {
+        if (browser) {
+            await browser.close();
+        }
+    } catch (error) {
+        console.log('### Erro a fechar o browser ###', error.message);
+    }
+}
+
 async function addUserList(userId, data, io, SocketUsers) {
     ioG = io;
     SocketUsersG = SocketUsers;
     userIdG = userId;
     // (async () => {
     var startDate = new Date();
-    // const browser = await puppeteer.launch({ headless: false });
-    const browser = await puppeteer.launch({
-        args: ['--no-sandbox',
-            '--disable-setuid-sandbox',
-            '--disable-gpu']
-    });
-    const page = await browser.newPage();
-    // page.on('console', msg => console.log(msg));
+    var browser;
+    var page;
+    try {
+        // const browser = await puppeteer.launch({ headless: false });
+        browser = await puppeteer.launch({
+            args: ['--no-sandbox',
+                '--disable-setuid-sandbox',
+                '--disable-gpu']
+        });
+        page = await browser.newPage();
+        // page.on('console', msg => console.log(msg));
+
+        console.log("### Starting addUserListToJumbo ###");
+        await page.setViewport({ width: 1920, height: 1080 })
+    } catch (error) {
+        console.log("### Erro a iniciar o browser ###", error);
+        let message = { "message": "Erro a aceder ao auchan", "sucess": "false" };
+        SendUpdateToUser(userId, message, io, SocketUsers);
+        await safeClose(page, browser);
+        return;
+    }
 
     var productItemsList = [];
 
     var screenshot = 'screenshot.png';
-
-    console.log("### Starting addUserListToJumbo ###");
-    await page.setViewport({ width: 1920, height: 1080 })
 
     // const navigationPromise = page.waitForNavigation()
     try {
@@ -92,15 +119,24 @@ async function addUserList(userId, data, io, SocketUsers) {
         console.log("### Erro a aceder ao auchan ###");
         let message = { "message": "Erro a aceder ao auchan", "sucess": "false" };
         // SendUpdateToUser(userId, message, io, SocketUsers);
+        await safeClose(page, browser);
         return;
     }
     console.log("### Authenticating ###");
     let message = { "message": "A autenticar ao Auchan...", "sucess": "true" };
     SendUpdateToUser(userId, message, io, SocketUsers);
 
-    //var toremove = "";
-    var anchorLogin = await page.$('#submitForm');
-    await page.evaluate(e => e.click(), anchorLogin);
+    try {
+        //var toremove = "";
+        var anchorLogin = await page.$('#submitForm');
+        await page.evaluate(e => e.click(), anchorLogin);
+    } catch (error) {
+        console.log("### Erro a submeter o login ###", error.message);
+        let message = { "message": "Erro a autenticar ao Auchan", "sucess": "false" };
+        SendUpdateToUser(userId, message, io, SocketUsers);
+        await safeClose(page, browser);
+        return;
+    }
 
     try {
         //await page.type('[type="password"]', String.fromCharCode(13));
@@ -122,8 +158,7 @@ async function addUserList(userId, data, io, SocketUsers) {
                         console.log("### Necessita de re-confirmar email ###");
                         let message = { "message": "Necessitade re-confirmar o seu email no auchan online", "sucess": "true" };
                         SendUpdateToUser(userId, message, io, SocketUsers);
-                        await page.close()
-                        await browser.close()
+                        await safeClose(page, browser);
                         return;
                     }
                 } catch (error) {
@@ -134,8 +169,7 @@ async function addUserList(userId, data, io, SocketUsers) {
                 console.log("### Login do auchan online inválido ###");
                 let message = { "message": "Login do auchan online inválido", "sucess": "true" };
                 SendUpdateToUser(userId, message, io, SocketUsers);
-                await page.close()
-                await browser.close()
+                await safeClose(page, browser);
                 return;
             }
         } catch (error) {
@@ -157,23 +191,28 @@ async function addUserList(userId, data, io, SocketUsers) {
         }, function (error, response, body) {
             console.log(body);
         });
+        await safeClose(page, browser);
         return;
     }
 
 
-    await setStoreLocation(page, data.products);
-
-    message = { "message": "A adicionar produtos ao Auchan...", "sucess": "true" };
-    SendUpdateToUser(userId, message, io, SocketUsers);
-
     var productsAdded = [];
-    var productsNotAdded = await addProducts(page, data.products)
+    var productsNotAdded = [];
+    try {
+        await setStoreLocation(page, data.products);
+
+        message = { "message": "A adicionar produtos ao Auchan...", "sucess": "true" };
+        SendUpdateToUser(userId, message, io, SocketUsers);
+
+        productsNotAdded = await addProducts(page, data.products)
+    } catch (error) {
+        console.log("### Erro a adicionar produtos ###", error.message);
+    }
 
     var endDate = new Date();
     var seconds = (endDate.getTime() - startDate.getTime()) / 1000;
 
-    await page.close()
-    await browser.close()
+    await safeClose(page, browser);
 
     //TODO - send products not added to webservice post NotifyProductsAddedToJumboOnline
 
@@ -269,8 +308,12 @@ async function setStoreLocation(page, products) {
                 console.log("### Não necessita de re-confirmar email ###");
             }
         } catch (error) {
-            await page.screenshot({ path: './lastScreenshot.png' });
-            await page.waitFor(500);
+            try {
+                // await page.screenshot({ path: './lastScreenshot.png' });
+                await page.waitFor(500);
+            } catch (screenshotError) {
+                console.log('### Error ### taking screenshot', screenshotError.message);
+            }
             console.log('### Error ### getting product url error', error);
             let message = { "message": "Produto " + product.Name + " , erro ao ir extrair informação ao url" + product.Url, "sucess": "true" };
             // SendUpdateToUser(userId, message, io, SocketUsers);
@@ -363,11 +406,16 @@ async function addProducts(page, products) {
 
             productsAdded.push(product);
         } catch (error) {
-            await page.screenshot({ path: './lastScreenshot.png' });
-            await page.waitFor(500);
+            try {
+                await page.screenshot({ path: './lastScreenshot.png' });
+                await page.waitFor(500);
+            } catch (screenshotError) {
+                console.log('### Error ### taking screenshot', screenshotError.message);
+            }
             console.log('### Error ### getting product url error', error);
             let message = { "message": "Produto " + product.Name + " , erro ao ir extrair informação ao url" + product.Url, "sucess": "true" };
-            SendUpdateToUser(userId, message, io, SocketUsers);
+            SendUpdateToUserG(message);
+            productsNotAdded.push(product);
             continue;
         }
 
@@ -376,16 +424,24 @@ async function addProducts(page, products) {
 }
 
 async function getAllCategories() {
-    // const browser = await puppeteer.launch({ headless: false });
-    const browser = await puppeteer.launch({
-        args: ['--no-sandbox',
-            '--disable-setuid-sandbox',
-            '--disable-gpu']
-    });
-    const page = await browser.newPage();
-    await page.setViewport({ width: 1920, height: 1080 });
-
+    var browser;
+    var page;
     var finalData = [];
+    try {
+        // const browser = await puppeteer.launch({ headless: false });
+        browser = await puppeteer.launch({
+            args: ['--no-sandbox',
+                '--disable-setuid-sandbox',
+                '--disable-gpu']
+        });
+        page = await browser.newPage();
+        await page.setViewport({ width: 1920, height: 1080 });
+    } catch (error) {
+        console.log(error);
+        await safeClose(page, browser);
+        return finalData;
+    }
+
     try {
         var response = await page.goto('https://lojaonline.intermarche.pt/9-sao-domingos-de-rana', {
             timeout: 25000,
@@ -408,14 +464,13 @@ async function getAllCategories() {
         }
 
         console.log(_categoriesFinal);
-        await page.close();
+        await safeClose(page, browser);
         return _categoriesFinal;
     } catch (error) {
         console.log(error);
     }
 
-    await page.close()
-    // await browser.close()
+    await safeClose(page, browser);
     return finalData;
 }
 // async function getNewProducts() {
@@ -486,16 +541,23 @@ async function getAllCategories() {
 // }
 
 async function getNewProducts(url) {
-    // const browser = await puppeteer.launch({ headless: false });
-    const browser = await puppeteer.launch({
-        args: ['--no-sandbox',
-            '--disable-setuid-sandbox',
-            '--disable-gpu']
-    });
-    const page = await browser.newPage();
-    await page.setViewport({ width: 1920, height: 1080 });
-
+    var browser;
+    var page;
     var finalData = [];
+    try {
+        // const browser = await puppeteer.launch({ headless: false });
+        browser = await puppeteer.launch({
+            args: ['--no-sandbox',
+                '--disable-setuid-sandbox',
+                '--disable-gpu']
+        });
+        page = await browser.newPage();
+        await page.setViewport({ width: 1920, height: 1080 });
+    } catch (error) {
+        console.log(error);
+        await safeClose(page, browser);
+        return finalData;
+    }
 
     try {
         var response = await page.goto('https://lojaonline.intermarche.pt' + url, {
@@ -517,8 +579,7 @@ async function getNewProducts(url) {
         console.log(error);
     }
 
-    await page.close()
-    await browser.close()
+    await safeClose(page, browser);
     return finalData;
 }
 
@@ -534,17 +595,25 @@ async function getProductMetadata(url) {
         "--lang=en-US,en"
     ];
 
-    const browser = await puppeteer.launch({
-        // headless: 'new',
-        headless: false,
-        userDataDir: PROFILE_DIR,
-        devtools: false, // disable dev tools
-        ignoreHTTPSErrors: true, // ignore https error
-        args,
-        ignoreDefaultArgs: ["--disable-extensions"],
-    });
+    var browser;
+    var page;
+    try {
+        browser = await puppeteer.launch({
+            // headless: 'new',
+            headless: false,
+            userDataDir: PROFILE_DIR,
+            devtools: false, // disable dev tools
+            ignoreHTTPSErrors: true, // ignore https error
+            args,
+            ignoreDefaultArgs: ["--disable-extensions"],
+        });
 
-    const page = await browser.newPage();
+        page = await browser.newPage();
+    } catch (error) {
+        console.log("ERROR launching browser", error);
+        await safeClose(page, browser);
+        return null;
+    }
     try {
         console.log("GetProductMetadata - " + url);
         puppeteer.use(StealthPlugin());
@@ -583,8 +652,6 @@ async function getProductMetadata(url) {
                 console.log("File written successfully");
             }
             });
-            await page.close()
-            await browser.close()
             return datad;
 
             // await page.waitForNavigation()
@@ -663,13 +730,12 @@ async function getProductMetadata(url) {
             // await deleteFile('interCookies.json');
         }
 
-        // await page.close()
-        // await browser.close()
         return finalData;
     } catch (error) {
-        // await page.close()
-        // await browser.close()
+        console.log("ERROR", error);
         return null;
+    } finally {
+        await safeClose(page, browser);
     }
 
 }
@@ -684,17 +750,25 @@ async function getSearchResults(search) {
         "--lang=en-US,en"
     ];
 
-    const browser = await puppeteer.launch({
-        // headless: 'new',
-        headless: false,
-        userDataDir: PROFILE_DIR,
-        devtools: false, // disable dev tools
-        ignoreHTTPSErrors: true, // ignore https error
-        args,
-        ignoreDefaultArgs: ["--disable-extensions"],
-    });
+    var browser;
+    var page;
+    try {
+        browser = await puppeteer.launch({
+            // headless: 'new',
+            headless: false,
+            userDataDir: PROFILE_DIR,
+            devtools: false, // disable dev tools
+            ignoreHTTPSErrors: true, // ignore https error
+            args,
+            ignoreDefaultArgs: ["--disable-extensions"],
+        });
 
-    const page = await browser.newPage();
+        page = await browser.newPage();
+    } catch (error) {
+        console.log("ERROR launching browser", error);
+        await safeClose(page, browser);
+        return null;
+    }
     try {
         console.log("getSearchResults - " + search);
         puppeteer.use(StealthPlugin());
@@ -733,8 +807,6 @@ async function getSearchResults(search) {
                 console.log("File written successfully");
             }
             });
-            await page.close()
-            await browser.close()
             return datad;
 
             // await page.waitForNavigation()
@@ -813,13 +885,12 @@ async function getSearchResults(search) {
             // await deleteFile('interCookies.json');
         }
 
-        // await page.close()
-        // await browser.close()
         return finalData;
     } catch (error) {
-        // await page.close()
-        // await browser.close()
+        console.log("ERROR", error);
         return null;
+    } finally {
+        await safeClose(page, browser);
     }
 
 }
@@ -833,26 +904,31 @@ const waitTillHTMLRendered = async (page, timeout = 30000) => {
   const minStableSizeIterations = 3;
 
   while(checkCounts++ <= maxChecks){
-    let html = await page.content();
-    let currentHTMLSize = html.length; 
+    try {
+      let html = await page.content();
+      let currentHTMLSize = html.length;
 
-    let bodyHTMLSize = await page.evaluate(() => document.body.innerHTML.length);
+      let bodyHTMLSize = await page.evaluate(() => document.body.innerHTML.length);
 
-    console.log('last: ', lastHTMLSize, ' <> curr: ', currentHTMLSize, " body html size: ", bodyHTMLSize);
+      console.log('last: ', lastHTMLSize, ' <> curr: ', currentHTMLSize, " body html size: ", bodyHTMLSize);
 
-    if(lastHTMLSize != 0 && currentHTMLSize == lastHTMLSize) 
-      countStableSizeIterations++;
-    else 
-      countStableSizeIterations = 0; //reset the counter
+      if(lastHTMLSize != 0 && currentHTMLSize == lastHTMLSize)
+        countStableSizeIterations++;
+      else
+        countStableSizeIterations = 0; //reset the counter
 
-    if(countStableSizeIterations >= minStableSizeIterations) {
-      console.log("Page rendered fully..");
+      if(countStableSizeIterations >= minStableSizeIterations) {
+        console.log("Page rendered fully..");
+        break;
+      }
+
+      lastHTMLSize = currentHTMLSize;
+      await page.waitForTimeout(checkDurationMsecs);
+    } catch (error) {
+      console.log("ERROR waiting for page render", error.message);
       break;
     }
-
-    lastHTMLSize = currentHTMLSize;
-    await page.waitForTimeout(checkDurationMsecs);
-  }  
+  }
 };
 
 async function scrollToBottom() {
@@ -915,25 +991,53 @@ async function addNewProducts(onlineProductIds) {
     }
 }
 exports.addUserList = async function (userId, data, io, SocketUsers) {
-    await addUserListToJumbo(userId, data, io, SocketUsers)
+    try {
+        await addUserList(userId, data, io, SocketUsers)
+    } catch (error) {
+        console.log("ERROR addUserList", error);
+    }
 };
 
 exports.getAllCategories = async function () {
-    return await getAllCategories()
+    try {
+        return await getAllCategories()
+    } catch (error) {
+        console.log("ERROR getAllCategories", error);
+        return [];
+    }
 };
 
 exports.getNewProducts = async function (page, url) {
-    return await getNewProducts(page, url)
+    try {
+        return await getNewProducts(page, url)
+    } catch (error) {
+        console.log("ERROR getNewProducts", error);
+        return [];
+    }
 };
 
 exports.addNewProducts = async function (onlineProductIds) {
-    return await addNewProducts(onlineProductIds)
+    try {
+        return await addNewProducts(onlineProductIds)
+    } catch (error) {
+        console.log("ERROR addNewProducts", error);
+    }
 };
 
 exports.getProductMetadata = async function (url, page) {
-    return await getProductMetadata(url, page)
+    try {
+        return await getProductMetadata(url, page)
+    } catch (error) {
+        console.log("ERROR getProductMetadata", error);
+        return null;
+    }
 };
 
 exports.getSearchResults = async function (search, page) {
-    return await getSearchResults(search, page)
+    try {
+        return await getSearchResults(search, page)
+    } catch (error) {
+        console.log("ERROR getSearchResults", error);
+        return null;
+    }
 };

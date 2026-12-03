@@ -69,7 +69,7 @@ const puppeteer = require('puppeteer');
 
 
   console.log(isNotHidden)
-  await page.screenshot({ path: screenshot })
+  //await page.screenshot({ path: screenshot })
 
   await browser.close()
 })()

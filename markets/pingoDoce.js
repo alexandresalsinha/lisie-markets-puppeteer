@@ -267,7 +267,7 @@ async function setStoreLocation(page, products) {
                 console.log("### Não necessita de re-confirmar email ###");
             }
         } catch (error) {
-            await page.screenshot({ path: './lastScreenshot.png' });
+            // await page.screenshot({ path: './lastScreenshot.png' });
             await page.waitFor(500);
             console.log('### Error ### getting product url error', error);
             let message = { "message": "Produto " + product.Name + " , erro ao ir extrair informação ao url" + product.Url, "sucess": "true" };
@@ -361,7 +361,7 @@ async function addProducts(page, products) {
 
             productsAdded.push(product);
         } catch (error) {
-            await page.screenshot({ path: './lastScreenshot.png' });
+            // await page.screenshot({ path: './lastScreenshot.png' });
             await page.waitFor(500);
             console.log('### Error ### getting product url error', error);
             let message = { "message": "Produto " + product.Name + " , erro ao ir extrair informação ao url" + product.Url, "sucess": "true" };

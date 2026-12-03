@@ -51,7 +51,7 @@ const device = devices['iPhone 6'];
     })
 
   console.log(isNotHidden.replace('Saldo Contab.: ','').replace(' EUR',''))
-  await page.screenshot({ path: screenshot })
+  // await page.screenshot({ path: screenshot })
 
   await browser.close()
 })()

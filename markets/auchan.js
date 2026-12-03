@@ -22,6 +22,23 @@ const log = (...args) => console.log(`[${ts()}] [auchan]`, ...args);
 const logWarn = (...args) => console.warn(`[${ts()}] [auchan] [WARN]`, ...args);
 const logError = (...args) => console.error(`[${ts()}] [auchan] [ERROR]`, ...args);
 
+async function safeClose(page, browser) {
+    try {
+        if (page && !page.isClosed()) {
+            await page.close();
+        }
+    } catch (error) {
+        logError('Erro a fechar a página', error && error.message);
+    }
+    try {
+        if (browser) {
+            await browser.close();
+        }
+    } catch (error) {
+        logError('Erro a fechar o browser', error && error.message);
+    }
+}
+
 async function login(username, password) {
     const loginStart = Date.now();
     log(`login() called for username="${username}"`);
@@ -29,18 +46,27 @@ async function login(username, password) {
     log('Launching puppeteer browser (headless)...');
     puppeteer.use(StealthPlugin());
 
-    const browser = await puppeteer.launch({
-        args: ['--no-sandbox',
-            '--disable-setuid-sandbox',
-            '--disable-gpu']
-    });
-    log('Browser launched. Opening new page...');
-    const page = await browser.newPage();
-    // page.on('console', msg => console.log(msg));
+    var browser;
+    var page;
+    try {
+        browser = await puppeteer.launch({
+            args: ['--no-sandbox',
+                '--disable-setuid-sandbox',
+                '--disable-gpu']
+        });
+        log('Browser launched. Opening new page...');
+        page = await browser.newPage();
+        // page.on('console', msg => console.log(msg));
 
-    log('### Starting login flow ###');
-    await page.setViewport({ width: 1920, height: 1080 });
-    log('Viewport set to 1920x1080');
+        log('### Starting login flow ###');
+        await page.setViewport({ width: 1920, height: 1080 });
+        log('Viewport set to 1920x1080');
+    } catch (error) {
+        logError('Erro a iniciar o browser', error && error.message);
+        await safeClose(page, browser);
+        log(`login() aborted (browser launch error). elapsed=${Date.now() - loginStart}ms`);
+        return { Success: false, ErrorCode: -1, message: "Erro a aceder ao auchan" };
+    }
     // const navigationPromise = page.waitForNavigation()
     try {
         log('Navigating to https://www.auchan.pt ...');
@@ -69,17 +95,23 @@ async function login(username, password) {
         log('Credentials typed.');
     } catch (error) {
         logError('### Erro a aceder ao auchan ###', error && error.message);
-        await page.close();
-        await browser.close();
+        await safeClose(page, browser);
         log(`login() aborted (access error). elapsed=${Date.now() - loginStart}ms`);
         return { Success: false, ErrorCode: -1, message: "Erro a aceder ao auchan" };
     }
     log('### Authenticating ###');
 
-    log('Locating submit button #btnSubmit_login...');
-    var anchorLogin = await page.$('#btnSubmit_login');
-    log('Clicking submit button...');
-    await page.evaluate(e => e.click(), anchorLogin);
+    try {
+        log('Locating submit button #btnSubmit_login...');
+        var anchorLogin = await page.$('#btnSubmit_login');
+        log('Clicking submit button...');
+        await page.evaluate(e => e.click(), anchorLogin);
+    } catch (error) {
+        logError('Erro a submeter o login', error && error.message);
+        await safeClose(page, browser);
+        log(`login() aborted (submit error). elapsed=${Date.now() - loginStart}ms`);
+        return { Success: false, ErrorCode: -4, message: "Erro a autenticar ao Auchan" };
+    }
 
     try {
         log('Waiting 5000ms for post-submit state...');
@@ -95,8 +127,7 @@ async function login(username, password) {
                     var emailReconfirmationPopup = await page.waitForSelector('#popUpAge', { visible: true, timeout: 2500 });
                     if (emailReconfirmationPopup) {
                         logWarn('### Necessita de re-confirmar email ###');
-                        await page.close();
-                        await browser.close();
+                        await safeClose(page, browser);
                         log(`login() finished (needs email reconfirmation). elapsed=${Date.now() - loginStart}ms`);
                         return { Success: false, ErrorCode: -2, message: "Necessitade re-confirmar o seu email no auchan online" };
                     }
@@ -106,15 +137,13 @@ async function login(username, password) {
 
                 //check if login was sucessful
                 logWarn('### Login do auchan online inválido ###');
-                await page.close();
-                await browser.close();
+                await safeClose(page, browser);
                 log(`login() finished (invalid credentials). elapsed=${Date.now() - loginStart}ms`);
                 return { Success: false, ErrorCode: -3, message: "Login do auchan online inválido" };
             }
         } catch (error) {
             log('### Login feito com sucesso ###');
-            await page.close();
-            await browser.close();
+            await safeClose(page, browser);
             log(`login() finished OK. elapsed=${Date.now() - loginStart}ms`);
             return { Success: true, ErrorCode: 0, Message: "Login feito com sucesso" };
         }
@@ -122,7 +151,7 @@ async function login(username, password) {
     } catch (error) {
         logError('### Erro a autenticar ao Auchan ###', error && error.message);
         var jsonDataObj = {
-            UserId: userId,
+            UserId: username,
             Sucess: false,
             AuthenticationSucess: false
         };
@@ -134,13 +163,11 @@ async function login(username, password) {
         // }, function (error, response, body) {
         //     console.log(body);
         // });
-        await page.close();
-        await browser.close();
+        await safeClose(page, browser);
         log(`login() finished (auth error). elapsed=${Date.now() - loginStart}ms`);
         return { Success: false, ErrorCode: -4, message: "Erro a autenticar ao Auchan" };
     }
-    await page.close();
-    await browser.close();
+    await safeClose(page, browser);
     log(`login() finished (fallthrough). elapsed=${Date.now() - loginStart}ms`);
     return { Success: true, ErrorCode: 1, message: "Reached end of function" };
 }
@@ -169,17 +196,27 @@ async function addUserList(userId, data, io, SocketUsers) {
     ];
 
     log('Launching puppeteer browser (headed)...');
-    const browser = await puppeteer.launch({
-        headless: false,
-        devtools: false, // disable dev tools
-        ignoreHTTPSErrors: true, // ignore https error
-        // args,
-        ignoreDefaultArgs: ["--disable-extensions"],
-    });
-    log('Browser launched. Opening new page...');
+    var browser;
+    var page;
+    try {
+        browser = await puppeteer.launch({
+            headless: false,
+            devtools: false, // disable dev tools
+            ignoreHTTPSErrors: true, // ignore https error
+            // args,
+            ignoreDefaultArgs: ["--disable-extensions"],
+        });
+        log('Browser launched. Opening new page...');
 
-    const page = await browser.newPage();
-    // page.on('console', msg => console.log(msg));
+        page = await browser.newPage();
+        // page.on('console', msg => console.log(msg));
+    } catch (error) {
+        logError('Erro a iniciar o browser', error && error.message);
+        let message = { "message": "Erro a aceder ao auchan", "sucess": "false" };
+        SendUpdateToUser(userId, message, io, SocketUsers);
+        await safeClose(page, browser);
+        return null;
+    }
 
     log("### Starting addUserListToJumbo ###");
     // await page.setViewport({ width: 1920, height: 1080 })
@@ -215,19 +252,28 @@ async function addUserList(userId, data, io, SocketUsers) {
         logError("### Erro a aceder ao auchan ###", error && error.message);
         let message = { "message": "Erro a aceder ao auchan", "sucess": "false" };
         // SendUpdateToUser(userId, message, io, SocketUsers);
-        return;
+        await safeClose(page, browser);
+        return null;
     }
     log("### Authenticating ###");
     let message = { "message": "A autenticar ao Auchan...", "sucess": "true" };
     SendUpdateToUser(userId, message, io, SocketUsers);
 
-    //var toremove = "";
-    log('Locating submit button #btnSubmit_login...');
-    var anchorLogin = await page.$('#btnSubmit_login');
-    log('Clicking submit button and waiting for navigation...');
-    await page.evaluate(e => e.click(), anchorLogin);
-    await page.waitForNavigation({ waitUntil: 'networkidle2' });
-    log('First post-submit navigation complete.');
+    try {
+        //var toremove = "";
+        log('Locating submit button #btnSubmit_login...');
+        var anchorLogin = await page.$('#btnSubmit_login');
+        log('Clicking submit button and waiting for navigation...');
+        await page.evaluate(e => e.click(), anchorLogin);
+        await page.waitForNavigation({ waitUntil: 'networkidle2' });
+        log('First post-submit navigation complete.');
+    } catch (error) {
+        logError('Erro a submeter o login', error && error.message);
+        let message = { "message": "Erro a autenticar ao Auchan", "sucess": "false" };
+        SendUpdateToUser(userId, message, io, SocketUsers);
+        await safeClose(page, browser);
+        return null;
+    }
 
     try {
         log('Waiting for a second navigation to settle...');
@@ -248,9 +294,8 @@ async function addUserList(userId, data, io, SocketUsers) {
                         logWarn("### Necessita de re-confirmar email ###");
                         let message = { "message": "Necessitade re-confirmar o seu email no auchan online", "sucess": "true" };
                         SendUpdateToUser(userId, message, io, SocketUsers);
-                        await page.close();
-                        await browser.close();
-                        return;
+                        await safeClose(page, browser);
+                        return null;
                     }
                 } catch (error) {
                     // console.log("### Não necessita de re-confirmar email ###");
@@ -260,9 +305,8 @@ async function addUserList(userId, data, io, SocketUsers) {
                 logWarn("### Login do auchan online inválido ###");
                 let message = { "message": "Login do auchan online inválido", "sucess": "true" };
                 SendUpdateToUser(userId, message, io, SocketUsers);
-                await page.close();
-                await browser.close();
-                return;
+                await safeClose(page, browser);
+                return null;
             }
         } catch (error) {
             log("### Login feito com sucesso ###");
@@ -270,7 +314,8 @@ async function addUserList(userId, data, io, SocketUsers) {
 
     } catch (error) {
         logError("### Erro a autenticar ao Auchan ###", error && error.message);
-        return;
+        await safeClose(page, browser);
+        return null;
     }
 
 
@@ -280,15 +325,19 @@ async function addUserList(userId, data, io, SocketUsers) {
     SendUpdateToUser(userId, message, io, SocketUsers);
     log(`Starting product-add loop with ${data.products.length} products...`);
 
-    var productsNotAdded = await addProducts(page, data.products);
+    var productsNotAdded = [];
+    try {
+        productsNotAdded = await addProducts(page, data.products);
+    } catch (error) {
+        logError('Erro a adicionar produtos', error && error.message);
+    }
 
     var endDate = new Date();
     var seconds = (endDate.getTime() - startDate.getTime()) / 1000;
     log(`addProducts finished. notAdded=${productsNotAdded ? productsNotAdded.length : 0} totalElapsedSec=${seconds}`);
 
     log('Closing page and browser...');
-    await page.close();
-    await browser.close();
+    await safeClose(page, browser);
     log('Browser closed.');
 
     message = { "message": "Processo de adicionar produtos finalizado", "sucess": "true" };
@@ -581,17 +630,25 @@ async function checkForDeliveryDialog(page) {
 
 async function getAllCategories() {
     log('getAllCategories() called.');
-    // const browser = await puppeteer.launch({ headless: false });
-    const browser = await puppeteer.launch({
-        args: ['--no-sandbox',
-            '--disable-setuid-sandbox',
-            '--disable-gpu']
-    });
-    log('Browser launched.');
-    const page = await browser.newPage();
-    await page.setViewport({ width: 1920, height: 1080 });
-
+    var browser;
+    var page;
     var finalData = [];
+    try {
+        // const browser = await puppeteer.launch({ headless: false });
+        browser = await puppeteer.launch({
+            args: ['--no-sandbox',
+                '--disable-setuid-sandbox',
+                '--disable-gpu']
+        });
+        log('Browser launched.');
+        page = await browser.newPage();
+        await page.setViewport({ width: 1920, height: 1080 });
+    } catch (error) {
+        logError('Erro a iniciar o browser', error && error.message);
+        await safeClose(page, browser);
+        return finalData;
+    }
+
     try {
         log('Navigating to https://www.auchan.pt ...');
         var response = await page.goto('https://www.auchan.pt', {
@@ -625,8 +682,7 @@ async function getAllCategories() {
         logError('getAllCategories() error', error && error.message);
     }
 
-    await page.close();
-    await browser.close();
+    await safeClose(page, browser);
     log('getAllCategories() done.');
     return finalData;
 }
@@ -699,17 +755,24 @@ async function getAllCategories() {
 
 async function getNewProducts(url) {
     log(`getNewProducts() called. url=${url}`);
-    // const browser = await puppeteer.launch({ headless: false });
-    const browser = await puppeteer.launch({
-        args: ['--no-sandbox',
-            '--disable-setuid-sandbox',
-            '--disable-gpu']
-    });
-    log('Browser launched.');
-    const page = await browser.newPage();
-    await page.setViewport({ width: 1920, height: 1080 });
-
+    var browser;
+    var page;
     var finalData = [];
+    try {
+        // const browser = await puppeteer.launch({ headless: false });
+        browser = await puppeteer.launch({
+            args: ['--no-sandbox',
+                '--disable-setuid-sandbox',
+                '--disable-gpu']
+        });
+        log('Browser launched.');
+        page = await browser.newPage();
+        await page.setViewport({ width: 1920, height: 1080 });
+    } catch (error) {
+        logError('Erro a iniciar o browser', error && error.message);
+        await safeClose(page, browser);
+        return finalData;
+    }
 
     try {
         log(`Navigating to https://www.auchan.pt${url} ...`);
@@ -744,8 +807,7 @@ async function getNewProducts(url) {
         logError('getNewProducts() error', error && error.message);
     }
 
-    await page.close();
-    await browser.close();
+    await safeClose(page, browser);
     log('getNewProducts() done.');
     return finalData;
 }
@@ -810,21 +872,55 @@ async function addNewProducts(onlineProductIds) {
     log('addNewProducts() done.');
 }
 exports.addUserList = async function (userId, data, io, SocketUsers) {
-    return await addUserList(userId, data, io, SocketUsers)
+    try {
+        return await addUserList(userId, data, io, SocketUsers)
+    } catch (error) {
+        logError('addUserList export error', error);
+        return null;
+    }
+};
+
+//server.js calls addUserListToJumbo; keep it as an alias of addUserList
+exports.addUserListToJumbo = async function (userId, data, io, SocketUsers) {
+    try {
+        return await addUserList(userId, data, io, SocketUsers)
+    } catch (error) {
+        logError('addUserListToJumbo export error', error);
+        return null;
+    }
 };
 
 exports.getAllCategories = async function () {
-    return await getAllCategories()
+    try {
+        return await getAllCategories()
+    } catch (error) {
+        logError('getAllCategories export error', error);
+        return [];
+    }
 };
 
 exports.getNewProducts = async function (page, url) {
-    return await getNewProducts(page, url)
+    try {
+        return await getNewProducts(page, url)
+    } catch (error) {
+        logError('getNewProducts export error', error);
+        return [];
+    }
 };
 
 exports.addNewProducts = async function (onlineProductIds) {
-    return await addNewProducts(onlineProductIds)
+    try {
+        return await addNewProducts(onlineProductIds)
+    } catch (error) {
+        logError('addNewProducts export error', error);
+    }
 };
 
 exports.login = async function (username, password) {
-    return await login(username, password)
+    try {
+        return await login(username, password)
+    } catch (error) {
+        logError('login export error', error);
+        return { Success: false, ErrorCode: -1, message: "Erro a aceder ao auchan" };
+    }
 };

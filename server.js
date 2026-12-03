@@ -64,6 +64,31 @@ function removeTags(str) {
     return str.replace(/(<([^>]+)>)/ig, '');
 }
 
+async function safeClose(page, browser) {
+    try {
+        if (page && !page.isClosed()) {
+            await page.close();
+        }
+    } catch (error) {
+        console.log('### Erro a fechar a página ###', error.message);
+    }
+    try {
+        if (browser) {
+            await browser.close();
+        }
+    } catch (error) {
+        console.log('### Erro a fechar o browser ###', error.message);
+    }
+}
+
+//Last safety net so a stray async error never kills the server
+process.on('unhandledRejection', (reason) => {
+    console.log('### Unhandled rejection ###', reason);
+});
+process.on('uncaughtException', (error) => {
+    console.log('### Uncaught exception ###', error);
+});
+
 const args = [
         "--disable-dev-shm-usage",
         "--no-sandbox",
@@ -87,14 +112,24 @@ app.get("/authenticateAuchan/:username/:password", (req, res) => {
     res.send("Doing the work ;)");
     (async () => {
         var startDate = new Date();
-        const browser = await puppeteer.launch({ headless: false });
-        // const browser = await puppeteer.launch({
-        //     args: ['--no-sandbox',
-        //         '--disable-setuid-sandbox',
-        //         '--disable-gpu']
-        // });
-        const page = await browser.newPage();
-        // page.on('console', msg => console.log(msg));
+        var browser;
+        var page;
+        try {
+            browser = await puppeteer.launch({ headless: false });
+            // const browser = await puppeteer.launch({
+            //     args: ['--no-sandbox',
+            //         '--disable-setuid-sandbox',
+            //         '--disable-gpu']
+            // });
+            page = await browser.newPage();
+            // page.on('console', msg => console.log(msg));
+        } catch (error) {
+            console.log("### Erro a iniciar o browser ###", error);
+            let message = { "message": "Erro a aceder ao auchan", "sucess": "false" };
+            SendUpdateToUser(userId, message);
+            await safeClose(page, browser);
+            return;
+        }
 
         var productItemsList = [];
 
@@ -123,11 +158,9 @@ app.get("/authenticateAuchan/:username/:password", (req, res) => {
         // });
 
         console.log("### Starting addUserListToJumbo ###");
-        await page.setViewport({ width: 1920, height: 1080 })
-
-
-        const navigationPromise = page.waitForNavigation()
         try {
+            await page.setViewport({ width: 1920, height: 1080 })
+
             var response = await page.goto('https://www.auchan.pt', {
                 timeout: 25000,
                 waitUntil: 'networkidle2',
@@ -170,18 +203,27 @@ app.get("/authenticateAuchan/:username/:password", (req, res) => {
             console.log("### Erro a aceder ao auchan ###");
             let message = { "message": "Erro a aceder ao auchan", "sucess": "false" };
             SendUpdateToUser(userId, message);
+            await safeClose(page, browser);
             return;
         }
         console.log("### Authenticating ###");
         let message = { "message": "A autenticar ao Auchan...", "sucess": "true" };
         SendUpdateToUser(userId, message);
 
-        //var toremove = "";
-        var anchorLogin = await page.$('#submitForm');
-        //Not working because of click bug on website, when it´s good again, take comments
-        // await clickOnElement(anchorLogin, 4);
-        await page.evaluate(e => e.click(), anchorLogin);
-        // await navigationPromise
+        try {
+            //var toremove = "";
+            var anchorLogin = await page.$('#submitForm');
+            //Not working because of click bug on website, when it´s good again, take comments
+            // await clickOnElement(anchorLogin, 4);
+            await page.evaluate(e => e.click(), anchorLogin);
+            // await navigationPromise
+        } catch (error) {
+            console.log("### Erro a submeter o login ###", error.message);
+            let message = { "message": "Erro a autenticar ao Auchan", "sucess": "false" };
+            SendUpdateToUser(userId, message);
+            await safeClose(page, browser);
+            return;
+        }
 
         //testing2
         try {
@@ -204,8 +246,7 @@ app.get("/authenticateAuchan/:username/:password", (req, res) => {
                             console.log("### Necessita de re-confirmar email ###");
                             let message = { "message": "Necessitade re-confirmar o seu email no auchan online", "sucess": "true" };
                             SendUpdateToUser(userId, message);
-                            await page.close()
-                            await browser.close()
+                            await safeClose(page, browser);
                             return;
                         }
                     } catch (error) {
@@ -216,8 +257,7 @@ app.get("/authenticateAuchan/:username/:password", (req, res) => {
                     console.log("### Login do auchan online inválido ###");
                     let message = { "message": "Login do auchan online inválido", "sucess": "true" };
                     SendUpdateToUser(userId, message);
-                    await page.close()
-                    await browser.close()
+                    await safeClose(page, browser);
                     return;
                 }
             } catch (error) {
@@ -239,6 +279,7 @@ app.get("/authenticateAuchan/:username/:password", (req, res) => {
             }, function (error, response, body) {
                 console.log(body);
             });
+            await safeClose(page, browser);
             return;
         }
 
@@ -310,8 +351,7 @@ app.get("/authenticateAuchan/:username/:password", (req, res) => {
                                     console.log("### modalAdressContainerPopup - Auchan store needs delivery adress ###");
                                     let message = { "message": "Necessita de introduzir a sua morada na loja online Auchan para continuar", "sucess": "true" };
                                     SendUpdateToUser(userId, message);
-                                    await page.close()
-                                    await browser.close()
+                                    await safeClose(page, browser);
                                     return;
                                 }
 
@@ -342,8 +382,12 @@ app.get("/authenticateAuchan/:username/:password", (req, res) => {
                     productsNotAdded.push(product);
                 }
             } catch (error) {
-                await page.screenshot({ path: './lastScreenshot.png' });
-                await page.waitFor(500);
+                try {
+                    // await page.screenshot({ path: './lastScreenshot.png' });
+                    await page.waitFor(500);
+                } catch (screenshotError) {
+                    console.log('### Error ### taking screenshot', screenshotError.message);
+                }
                 console.log('### Error ### getting product url error', error);
                 let message = { "message": "Produto " + product.Name + " , erro ao ir extrair informação ao url" + product.Url, "sucess": "true" };
                 SendUpdateToUser(userId, message);
@@ -354,14 +398,16 @@ app.get("/authenticateAuchan/:username/:password", (req, res) => {
         var endDate = new Date();
         var seconds = (endDate.getTime() - startDate.getTime()) / 1000;
 
-        const scriptHandle = await page.addScriptTag({ content: 'var productItemsList = ' + JSON.stringify(productItemsList) + ';' });
-        var addToBaskhahaha2 = (await page.evaluate(() => productItemsList));
-        var hahaha3 = (await page.evaluate(() => console.log(productItemsList)));
-        var addToBasket = (await page.evaluate(() => addItemsToBasket(productItemsList, null)));
+        try {
+            const scriptHandle = await page.addScriptTag({ content: 'var productItemsList = ' + JSON.stringify(productItemsList) + ';' });
+            var addToBaskhahaha2 = (await page.evaluate(() => productItemsList));
+            var hahaha3 = (await page.evaluate(() => console.log(productItemsList)));
+            var addToBasket = (await page.evaluate(() => addItemsToBasket(productItemsList, null)));
+        } catch (error) {
+            console.log('### Error ### adding items to basket', error);
+        }
 
-
-        await page.close()
-        await browser.close()
+        await safeClose(page, browser);
 
         //TODO - send products not added to webservice post NotifyProductsAddedToJumboOnline
 
@@ -380,8 +426,12 @@ app.post("/addUserListToJumbo/:userId", async (req, res) => {
 
     res.send("Doing the work ;)");
     // (async () => {
-    var productsNotAdded = await auchan.addUserListToJumbo(userId, jsonBody, io, SocketUsers);
-    console.log(productsNotAdded);
+    try {
+        var productsNotAdded = await auchan.addUserListToJumbo(userId, jsonBody, io, SocketUsers);
+        console.log(productsNotAdded);
+    } catch (error) {
+        console.log("### Erro em /addUserListToJumbo ###", error);
+    }
 });
 
 app.post("/addUserListToContinente/:userId", (req, res) => {
@@ -394,42 +444,57 @@ app.post("/addUserListToContinente/:userId", (req, res) => {
         // const browser = await puppeteer.launch({ args: ['--enable-features=NetworkService'], headless: false, ignoreHTTPSErrors: true })
 
         //RIGHT ONE FOR PRODUCTION
-        const browser = await puppeteer.launch({
-            args: ['--no-sandbox',
-                '--disable-setuid-sandbox',
-                '--disable-gpu',
-                '--enable-features=NetworkService'],
-            ignoreHTTPSErrors: true
-        });
+        var browser;
+        var page;
+        try {
+            browser = await puppeteer.launch({
+                args: ['--no-sandbox',
+                    '--disable-setuid-sandbox',
+                    '--disable-gpu',
+                    '--enable-features=NetworkService'],
+                ignoreHTTPSErrors: true
+            });
 
-        const page = await browser.newPage()
-        // page.on('console', msg => console.log(msg));
+            page = await browser.newPage()
+            // page.on('console', msg => console.log(msg));
+        } catch (error) {
+            console.log("### Erro a iniciar o browser ###", error);
+            let message = { "message": "Erro a aceder ao Continente", "sucess": "false" };
+            SendUpdateToUser(userId, message);
+            await safeClose(page, browser);
+            return;
+        }
 
         var productItemsList = [];
 
         var screenshot = 'screenshot.png';
 
         console.log("### Starting addUserListToContinente ###");
-        await page.setViewport({ width: 1920, height: 1080 })
+        try {
+            await page.setViewport({ width: 1920, height: 1080 })
 
-        await page.goto('https://www.continente.pt/pt-pt/public/Pages/homepage.aspx', {
-            timeout: 250000,
-            // waitUntil: 'networkidle2',
-            waitUntil: 'domcontentloaded'
-        });
+            await page.goto('https://www.continente.pt/pt-pt/public/Pages/homepage.aspx', {
+                timeout: 250000,
+                // waitUntil: 'networkidle2',
+                waitUntil: 'domcontentloaded'
+            });
 
-        const navigationPromise = page.waitForNavigation()
+            await page.type('#username', jsonBody.username)
+            await page.type('#password', jsonBody.password)
 
+            console.log("### Authenticating ###");
+            var message = { "message": "A autenticar ao Continente...", "sucess": "true" };
+            SendUpdateToUser(userId, message);
 
-        await page.type('#username', jsonBody.username)
-        await page.type('#password', jsonBody.password)
-
-        console.log("### Authenticating ###");
-        let message = { "message": "A autenticar ao Continente...", "sucess": "true" };
-        SendUpdateToUser(userId, message);
-
-        var anchorLogin = await page.$('#btnLogin')
-        await page.evaluate(e => e.click(), anchorLogin);
+            var anchorLogin = await page.$('#btnLogin')
+            await page.evaluate(e => e.click(), anchorLogin);
+        } catch (error) {
+            console.log("### Erro a aceder ao Continente ###", error);
+            let message = { "message": "Erro a aceder ao Continente", "sucess": "false" };
+            SendUpdateToUser(userId, message);
+            await safeClose(page, browser);
+            return;
+        }
 
         try {
             //GOOD ONE, teting the other one
@@ -506,13 +571,16 @@ app.post("/addUserListToContinente/:userId", (req, res) => {
                 // let message = { "message": "Produto " + product.Name + " não adicionado", "sucess": "true" };
                 SendUpdateToUser(userId, message)
             }
-            await page.waitFor(500);
+            try {
+                await page.waitFor(500);
+            } catch (error) {
+                console.log('### Error ### waiting between products', error.message);
+            }
         }
         var endDate = new Date();
         var seconds = (endDate.getTime() - startDate.getTime()) / 1000;
 
-        await page.close()
-        await browser.close()
+        await safeClose(page, browser);
 
         message = { "message": "Processo de adicionar produtos finalizado", "sucess": "true" };
         SendUpdateToUser(userId, message);
@@ -540,33 +608,41 @@ app.post("/authenticateToContinente/:userId", async (req, res) => {
         // const browser = await puppeteer.launch({ args: ['--enable-features=NetworkService'], headless: false, ignoreHTTPSErrors: true })
 
         //RIGHT ONE FOR PRODUCTION
-        const browser = await puppeteer.launch({
-            args: ['--no-sandbox',
-                '--disable-setuid-sandbox',
-                '--disable-gpu',
-                '--enable-features=NetworkService'],
-            ignoreHTTPSErrors: true
-        });
+        var browser;
+        var page;
+        try {
+            browser = await puppeteer.launch({
+                args: ['--no-sandbox',
+                    '--disable-setuid-sandbox',
+                    '--disable-gpu',
+                    '--enable-features=NetworkService'],
+                ignoreHTTPSErrors: true
+            });
 
-        const page = await browser.newPage()
-        await page.setViewport({ width: 1920, height: 1080 })
+            page = await browser.newPage()
+            await page.setViewport({ width: 1920, height: 1080 })
 
-        await page.goto('https://www.continente.pt/pt-pt/public/Pages/homepage.aspx', {
-            timeout: 250000,
-            waitUntil: 'domcontentloaded'
-        });
+            await page.goto('https://www.continente.pt/pt-pt/public/Pages/homepage.aspx', {
+                timeout: 250000,
+                waitUntil: 'domcontentloaded'
+            });
 
-        const navigationPromise = page.waitForNavigation()
+            await page.type('#username', jsonBody.username)
+            await page.type('#password', jsonBody.password)
 
-        await page.type('#username', jsonBody.username)
-        await page.type('#password', jsonBody.password)
+            console.log("### Authenticating ###");
+            var message = { "message": "A autenticar ao Continente...", "sucess": "true" };
+            SendUpdateToUser(userId, message);
 
-        console.log("### Authenticating ###");
-        let message = { "message": "A autenticar ao Continente...", "sucess": "true" };
-        SendUpdateToUser(userId, message);
-
-        var anchorLogin = await page.$('#btnLogin')
-        await page.evaluate(e => e.click(), anchorLogin);
+            var anchorLogin = await page.$('#btnLogin')
+            await page.evaluate(e => e.click(), anchorLogin);
+        } catch (error) {
+            console.log("### Erro a aceder ao Continente ###", error);
+            let message = { "message": "Erro a aceder ao Continente", "sucess": "false" };
+            SendUpdateToUser(userId, message);
+            await safeClose(page, browser);
+            return;
+        }
 
         try {
             await page.waitFor(2000);
@@ -586,8 +662,7 @@ app.post("/authenticateToContinente/:userId", async (req, res) => {
             console.error(error);
         }
 
-        await page.close()
-        await browser.close()
+        await safeClose(page, browser);
         return;
     })()
 });
@@ -655,21 +730,30 @@ app.get("/goGetterPingoDoce", (req, res) => {
     // res.send("Doing the work ;)");
     (async () => {
         var startDate = new Date();
-        // const browser = await puppeteer.launch({ headless: false });
-        const browser = await puppeteer.launch({
-            args: ['--no-sandbox',
-                '--disable-setuid-sandbox',
-                '--disable-gpu']
-        });
-        const page = await browser.newPage();
+        var browser;
+        var page;
+        var _categories = [];
+        try {
+            // const browser = await puppeteer.launch({ headless: false });
+            browser = await puppeteer.launch({
+                args: ['--no-sandbox',
+                    '--disable-setuid-sandbox',
+                    '--disable-gpu']
+            });
+            page = await browser.newPage();
 
-        console.log("### Starting ###");
-        await page.setViewport({ width: 1920, height: 1080 })
+            console.log("### Starting ###");
+            await page.setViewport({ width: 1920, height: 1080 })
+
+            //get all categories
+            _categories = await getPingoDoceCategoriesPages(browser);
+        } catch (error) {
+            console.log("### Erro a iniciar o goGetterPingoDoce ###", error);
+            await safeClose(page, browser);
+            return;
+        }
 
         var _productsMetadata = [];
-
-        //get all categories
-        var _categories = await getPingoDoceCategoriesPages(browser);
         var _toContinueGettingAfterReached = false;
         for (const _category of _categories) {
             // console.log(_category.id);
@@ -765,18 +849,20 @@ app.get("/goGetterPingoDoce", (req, res) => {
 
             } catch (error) {
                 console.log("### Erro a aceder ao Intermarche ###", error);
-                return;
+                continue;
             }
         }
         // res.json(_productsMetadata);
+        await safeClose(page, browser);
         return;
     })()
 });
 
 async function getPingoDoceCategoriesPages(browser) {
 
+    var page;
     try {
-        const page = await browser.newPage();
+        page = await browser.newPage();
         await page.setViewport({ width: 1920, height: 1080 })
 
         // var response = await page.goto('https://lojaonline.intermarche.pt/62-arco-do-cego', {
@@ -826,7 +912,14 @@ async function getPingoDoceCategoriesPages(browser) {
         return _categoriesId;
     } catch (error) {
         console.log(error);
-        return _categoriesFinal;
+        try {
+            if (page && !page.isClosed()) {
+                await page.close();
+            }
+        } catch (closeError) {
+            console.log('### Erro a fechar a página ###', closeError.message);
+        }
+        return [];
     }
 }
 
@@ -836,15 +929,17 @@ app.post("/addProductsToPingoDoce/:userId", (req, res) => {
 
     res.send("Doing the work - addProductsToPingoDoce ;)");
     (async () => {
+        var browser;
+        var page;
         try {
             var startDate = new Date();
             // const browser = await puppeteer.launch({ headless: false });
-            const browser = await puppeteer.launch({
+            browser = await puppeteer.launch({
                 args: ['--no-sandbox',
                     '--disable-setuid-sandbox',
                     '--disable-gpu']
             });
-            const page = await browser.newPage();
+            page = await browser.newPage();
 
             console.log("### Starting addProductsToPingoDoce ###");
             await page.setViewport({ width: 1920, height: 1080 })
@@ -852,8 +947,6 @@ app.post("/addProductsToPingoDoce/:userId", (req, res) => {
 
             var productsNotAdded = [];
             var productsAdded = [];
-
-            const navigationPromise = page.waitForNavigation()
 
             var _loginSucess = await loginToPingoDoce(page, userId, jsonBody.username, jsonBody.password);
 
@@ -890,8 +983,7 @@ app.post("/addProductsToPingoDoce/:userId", (req, res) => {
                 var endDate = new Date();
                 var seconds = (endDate.getTime() - startDate.getTime()) / 1000;
                 console.log("### Time to finish addProductsToPingoDoce - " + seconds);
-                await page.close()
-                await browser.close()
+                await safeClose(page, browser);
 
                 console.log("### Total Products ### - " + jsonBody.products.length);
                 console.log("### Products Added ### - " + productsAdded.length);
@@ -902,14 +994,14 @@ app.post("/addProductsToPingoDoce/:userId", (req, res) => {
             } else { //login uncessesflu
                 let message = { "message": "Login inválido do Pingo Doce online", "sucess": "true" };
                 SendUpdateToUser(userId, message);
-                await page.close();
-                await browser.close();
+                await safeClose(page, browser);
             }
             return;
         } catch (error) {
             console.log("### Erro a aceder ao Intermarché ###", error);
             let message = { "message": "Erro a aceder ao Intermarché", "sucess": "false" };
             SendUpdateToUser(userId, message);
+            await safeClose(page, browser);
             return;
         }
     })()
@@ -971,7 +1063,11 @@ async function loginToPingoDoce(page, userId, username, password) {
 
 app.get("/updateAchanStoresWithBarcode", async (req, res) => {
     res.send("Updating with auchan stores");
-    await GetProductsWithBarcodeWithoutAuchanStore();
+    try {
+        await GetProductsWithBarcodeWithoutAuchanStore();
+    } catch (error) {
+        console.log("### Erro em /updateAchanStoresWithBarcode ###", error);
+    }
 });
 
 
@@ -1002,33 +1098,52 @@ async function updateAchanStoresWithBarcode(productsIds) {
 app.get("/goGetter", async (req, res) => {
     res.send("Doing /GoGetter ;)");
     console.log("running /GoGetter");
-    await goGetter();
+    try {
+        await goGetter();
+    } catch (error) {
+        console.log("### Erro em /goGetter ###", error);
+    }
 });
 
 
 app.get("/auchanGetNewProducts", async (req, res) => {
     res.send("Doing the work /auchanGetNewProducts ;)");
     console.log("running /auchanGetNewProducts");
-    await auchanGetNewProducts();
+    try {
+        await auchanGetNewProducts();
+    } catch (error) {
+        console.log("### Erro em /auchanGetNewProducts ###", error);
+    }
 });
 
 app.get("/continenteGetNewProducts", async (req, res) => {
     res.send("Doing the work /continenteGetNewProducts ;)");
     console.log("running /continenteGetNewProducts");
-    await continenteGetNewProducts();
+    try {
+        await continenteGetNewProducts();
+    } catch (error) {
+        console.log("### Erro em /continenteGetNewProducts ###", error);
+    }
 });
 
 app.get("/pingoDoceGetNewProducts", async (req, res) => {
     res.send("Doing the work pingoDoceGetNewProducts ;)");
     console.log("running /pingoDoceGetNewProducts");
-    await pingoDoceGetNewProducts();
-
+    try {
+        await pingoDoceGetNewProducts();
+    } catch (error) {
+        console.log("### Erro em /pingoDoceGetNewProducts ###", error);
+    }
 });
 
 app.get("/intermarcheGetNewProducts", async (req, res) => {
     res.send("Doing the work intermarcheGetNewProducts ;)");
     console.log("running /intermarcheGetNewProducts");
-    await intermarcheGetNewProducts();
+    try {
+        await intermarcheGetNewProducts();
+    } catch (error) {
+        console.log("### Erro em /intermarcheGetNewProducts ###", error);
+    }
 });
 
 
@@ -1084,7 +1199,7 @@ async function goGetter() {
             var _currentCategory = _store.Categories[_store.CategoryStartIndex];
 
             //get products
-            var productsRequestedForAdd = await getStoreProducts(storeId, _categoryUrl);
+            var productsRequestedForAdd = await getStoreProducts(_store.StoreId, _currentCategory);
 
             console.log("found ", productsRequestedForAdd.length);
 
@@ -1103,7 +1218,7 @@ async function goGetter() {
                 console.log("Adding products - ", _json.length);
                 console.log(_json);
 
-                productsRequestedForAdd = await addStoreProducts(_json);
+                productsRequestedForAdd = await addStoreProducts(_store.StoreId, _json);
             }
             //get new products
             //add new products
@@ -1132,7 +1247,7 @@ async function goGetter() {
 }
 
 async function getStoreProducts(storeId, categoryUrl) {
-    switch (_store.StoreId) {
+    switch (storeId) {
         case 1:
             return await auchan.getNewProducts(categoryUrl);
         case 2:
@@ -1147,7 +1262,7 @@ async function getStoreProducts(storeId, categoryUrl) {
 }
 
 async function addStoreProducts(storeId, productsOnlineId) {
-    switch (_store.StoreId) {
+    switch (storeId) {
         case 1:
             return await auchan.addNewProducts(productsOnlineId);
         case 2:
@@ -1364,47 +1479,58 @@ async function intermarcheGetNewProducts() {
 
 
 app.get("/auchanAddMyProducts", async (req, res) => {
+    try {
+        var _myProducts = await fetch('https://lisie.app/api/online/GetAllStoreProductsToAddToOnlineStoreCart?userid=9ff8224f-17cf-49fb-b555-05779a13eb40&storeId=1');
+        var _myProductsJson = await _myProducts.text();
 
-    var _myProducts = await fetch('https://lisie.app/api/online/GetAllStoreProductsToAddToOnlineStoreCart?userid=9ff8224f-17cf-49fb-b555-05779a13eb40&storeId=1');
-    var _myProductsJson = await _myProducts.text();
+        var _productsToAdd = JSON.parse(_myProductsJson);
 
-    var _productsToAdd = JSON.parse(_myProductsJson);
+        var _data = {
+            products: _productsToAdd,
+            username: '2alexandresalsinha@gmail.com',
+            password: '1234Qwrefdsa'
+        }
 
-    var _data = {
-        products: _productsToAdd,
-        username: '2alexandresalsinha@gmail.com',
-        password: '1234Qwrefdsa'
+        res.send("Doing the work ;)");
+        // (async () => {
+        var productsNotAdded = await auchan.addUserListToJumbo('9ff8224f-17cf-49fb-b555-05779a13eb40', _data, io, SocketUsers);
+        console.log(productsNotAdded);
+    } catch (error) {
+        console.log("### Erro em /auchanAddMyProducts ###", error);
+        if (!res.headersSent) {
+            res.status(500).send("Erro a adicionar produtos");
+        }
     }
-
-    res.send("Doing the work ;)");
-    // (async () => {
-    var productsNotAdded = await auchan.addUserListToJumbo('9ff8224f-17cf-49fb-b555-05779a13eb40', _data, io, SocketUsers);
-    console.log(productsNotAdded);
-
 });
 
 app.get("/continenteAddMyProducts", async (req, res) => {
+    try {
+        var _myProducts = await fetch('https://lisie.app/api/online/GetAllStoreProductsToAddToOnlineStoreCart?userid=9ff8224f-17cf-49fb-b555-05779a13eb40&storeId=2');
+        var _myProductsJson = await _myProducts.text();
 
-    var _myProducts = await fetch('https://lisie.app/api/online/GetAllStoreProductsToAddToOnlineStoreCart?userid=9ff8224f-17cf-49fb-b555-05779a13eb40&storeId=2');
-    var _myProductsJson = await _myProducts.text();
+        var _productsToAdd = JSON.parse(_myProductsJson);
 
-    var _productsToAdd = JSON.parse(_myProductsJson);
+        var _data = {
+            products: _productsToAdd,
+            username: 'alexandresalsinha@gmail.com',
+            password: '1234qwrefdsa'
+        }
 
-    var _data = {
-        products: _productsToAdd,
-        username: 'alexandresalsinha@gmail.com',
-        password: '1234qwrefdsa'
+        res.send("Doing the work ;)");
+        // (async () => {
+        var productsNotAdded = await continente.addUserList('9ff8224f-17cf-49fb-b555-05779a13eb40', _data, io, SocketUsers);
+        console.log(productsNotAdded);
+    } catch (error) {
+        console.log("### Erro em /continenteAddMyProducts ###", error);
+        if (!res.headersSent) {
+            res.status(500).send("Erro a adicionar produtos");
+        }
     }
-
-    res.send("Doing the work ;)");
-    // (async () => {
-    var productsNotAdded = await continente.addUserList('9ff8224f-17cf-49fb-b555-05779a13eb40', _data, io, SocketUsers);
-    console.log(productsNotAdded);
-
 });
 
 app.get("/AddUserProductsToOnlineCarts", async (req, res) => {
     res.send("Doing the work ;)");
+    try {
     var _storeIds = req.query["storeIds"];
     var _userId = req.query["userId"];
     console.log("Calling /api/online/GetStoresProductsToAddToOnlineStoreCart")
@@ -1445,12 +1571,16 @@ app.get("/AddUserProductsToOnlineCarts", async (req, res) => {
                 break;
         }
     }
+    } catch (error) {
+        console.log("### Erro em /AddUserProductsToOnlineCarts ###", error);
+    }
 });
 
 app.post("/AddUserProductsToOnlineCartsV2", async (req, res) => {
     var jsonBody = req.body;
     res.send("Doing the work ;)");
 
+    try {
     var _userId = jsonBody.UserId;
     var _finishedStores = {
         UserId: _userId,
@@ -1503,6 +1633,9 @@ app.post("/AddUserProductsToOnlineCartsV2", async (req, res) => {
         headers: { 'Content-Type': 'application/json' }
     });
     const data = await response.text();
+    } catch (error) {
+        console.log("### Erro em /AddUserProductsToOnlineCartsV2 ###", error);
+    }
 });
 
 async function AddUserProductsToOnlineCartsV2mine() {
@@ -1586,11 +1719,16 @@ async function AddUserProductsToOnlineCartsV2mine() {
 app.get("/AddUserProductsToOnlineCartsV2mine", async (req, res) => {
     var jsonBody = req.body;
     res.send("Doing the work ;)");
-    await AddUserProductsToOnlineCartsV2mine();
+    try {
+        await AddUserProductsToOnlineCartsV2mine();
+    } catch (error) {
+        console.log("### Erro em /AddUserProductsToOnlineCartsV2mine ###", error);
+    }
 });
 
 app.get("/UpdateUserProducts", async (req, res) => {
     res.send("Doing the work ;)");
+    try {
     var _userId = req.query["userId"];
     var _myProducts = await fetch('http://lisie.app/api/UserLists/GetV3?userId=' + _userId + '&list=all');
     var _myProductsJson = await _myProducts.text();
@@ -1603,10 +1741,14 @@ app.get("/UpdateUserProducts", async (req, res) => {
     for (let index = 0; index < _products.length; index++) {
         const _Product = _products[index];
 
-        console.log('Updating prices of http://lisie.app/api/Products/UpdatePrices?productId=' + _Product.ProductId + " Product Update " + (index + 1) + " of " + _products.length);
-        var _updateProduct = await fetch('http://lisie.app/api/Products/UpdatePrices?productId=' + _Product.ProductId);
-        var _updateProductRsp = await _updateProduct.text();
-        console.log(_updateProductRsp);
+        try {
+            console.log('Updating prices of http://lisie.app/api/Products/UpdatePrices?productId=' + _Product.ProductId + " Product Update " + (index + 1) + " of " + _products.length);
+            var _updateProduct = await fetch('http://lisie.app/api/Products/UpdatePrices?productId=' + _Product.ProductId);
+            var _updateProductRsp = await _updateProduct.text();
+            console.log(_updateProductRsp);
+        } catch (error) {
+            console.log('Error calling http://lisie.app/api/Products/UpdatePrices?productId=' + _Product.ProductId, error.message);
+        }
         // request
         // .get('http://lisie.app/api/Products/UpdatePrices?productId=' + _Product.ProductId)
         // //.get('http://localhost:4430/api/ProductsApi/UpdatePrices?productId=' + _userProduct.ProductId)
@@ -1624,6 +1766,9 @@ app.get("/UpdateUserProducts", async (req, res) => {
         //     console.log('Error calling http://lisie.app/api/Products/UpdatePrices?productId=' + _Product.ProductId);
         // });
     }
+    } catch (error) {
+        console.log("### Erro em /UpdateUserProducts ###", error);
+    }
 });
 
 app.get("/LoginMarket", async (req, res) => {
@@ -1633,17 +1778,24 @@ app.get("/LoginMarket", async (req, res) => {
     var _username = req.query["username"];
     var _password = req.query["password"];
 
-    switch (_storeId) {
-        case 1:
-            var _loginResponse = await auchan.login(_username, _password);
-            res.json(_loginResponse);
-            break;
-        case 2:
-            var _continenteLoginResponse = await continente.login(_username, _password);
-            res.json(_continenteLoginResponse);
-            break;
-        default:
-            break;
+    try {
+        switch (_storeId) {
+            case 1:
+                var _loginResponse = await auchan.login(_username, _password);
+                res.json(_loginResponse);
+                break;
+            case 2:
+                var _continenteLoginResponse = await continente.login(_username, _password);
+                res.json(_continenteLoginResponse);
+                break;
+            default:
+                break;
+        }
+    } catch (error) {
+        console.log("### Erro em /LoginMarket ###", error);
+        if (!res.headersSent) {
+            res.status(500).send("Erro a fazer login");
+        }
     }
 
 });
@@ -1666,9 +1818,16 @@ app.get("/GetProductMetadata", async (req, res) => {
         //     res.json(_continenteLoginResponse);
         //     break;
         case 4:
-            var _response = await intermarche.getProductMetadata(_productUrl);
-            // res.set('Content-Type', 'text/html');
-            res.send(_response);
+            try {
+                var _response = await intermarche.getProductMetadata(_productUrl);
+                // res.set('Content-Type', 'text/html');
+                res.send(_response);
+            } catch (error) {
+                console.log("### Erro em /GetProductMetadata ###", error);
+                if (!res.headersSent) {
+                    res.status(500).send("");
+                }
+            }
             break;
         default:
             break;
@@ -1694,9 +1853,16 @@ app.get("/GetSearchResults", async (req, res) => {
         //     res.json(_continenteLoginResponse);
         //     break;
         case 4:
-            var _response = await intermarche.getSearchResults(_search);
-            // res.set('Content-Type', 'text/html');
-            res.send(_response);
+            try {
+                var _response = await intermarche.getSearchResults(_search);
+                // res.set('Content-Type', 'text/html');
+                res.send(_response);
+            } catch (error) {
+                console.log("### Erro em /GetSearchResults ###", error);
+                if (!res.headersSent) {
+                    res.status(500).send("");
+                }
+            }
             break;
         default:
             break;
